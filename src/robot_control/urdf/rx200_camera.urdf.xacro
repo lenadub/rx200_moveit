@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <link name="rx200_camera_bracket">
+    <visual>
+      <geometry>
+        <mesh filename="package://robot_control/meshes/tilted_mount.STL"
+              scale="0.001 0.001 0.001"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="rx200_camera_bracket_joint" type="fixed">
+    <parent link="$(arg robot_name)/gripper_link"/>
+    <child link="rx200_camera_bracket"/>
+    <origin xyz="0.016 0.026 -0.0110" rpy="0 0 3.14159265"/>
+  </joint>
+    <link name="camera_link"/>
+
+  <joint name="rx200_camera_body_joint" type="fixed">
+    <parent link="rx200_camera_bracket"/>
+    <child link="camera_link"/>
+    <origin xyz="0.008 0.026 0.125" rpy="0 0.785398 3.141593"/>
+  </joint>
+</robot>
