@@ -1,90 +1,30 @@
 # rx200_moveit
 
-ROS2 project for controlling the Interbotix RX200 robot using MoveIt and a GUI. The GUI sends pick and place coordinates to the input manager, which checks them before forwarding the request to the action client. The action client controls the robot and sends status updates back to the GUI.
+ROS 2 project for locating coloured cubes with an eye-in-hand camera and stacking them with an Interbotix RX200 and MoveIt.
 
-## Build
+## Build and launch
 
-From the workspace folder, source the Interbotix workspace if needed, then run:
+Source the ROS 2 Humble and Interbotix workspaces, then run:
 
 ```bash
 colcon build --symlink-install
 source install/setup.bash
-```
-
-## Run
-
-To launch all three nodes together with Interbotix and MoveIt:
-
-**Fake hardware:**
-
-```bash
 ros2 launch robot_control robot.launch.py hardware_type:=fake
 ```
 
-**Actual robot:**
+The launch starts MoveIt, cube localization, and the action client. Supply an RGB point cloud on `/pc_filter/pointcloud/objects` from the camera and filter or a recording. The cloud must have timestamped TF to `rx200/base_link`. Fake hardware simulates the arm interface, so it still needs a point cloud source.
+
+## Stack cubes
+
+Set the known stack location and measured cube height in metres. Replace the example values with the values for your setup.
 
 ```bash
-ros2 launch robot_control robot.launch.py hardware_type:=actual
+ros2 param set /action_client stack_xyz '[0.30, 0.15, 0.0]'
+ros2 param set /action_client cube_height 0.04
+ros2 topic pub --once /stack_order std_msgs/msg/String "{data: 'red yellow blue'}"
 ```
 
-## Run nodes separately
-
-First, launch Interbotix and MoveIt in a separate terminal:
-
-```bash
-ros2 launch interbotix_xsarm_moveit xsarm_moveit.launch.py robot_model:=rx200 hardware_type:=fake
-```
-
-Change `fake` to `actual` when using the physical robot.
-
-**Open a new terminal for each node.** In every new terminal, go to the project workspace folder and run:
-
-```bash
-source install/setup.bash
-```
-
-**Terminal 1 — Input Manager**
-
-```bash
-ros2 run rx200_moveit_control input_manager_node
-```
-
-**Terminal 2 — Action Client**
-
-```bash
-ros2 run rx200_moveit_control action_client
-```
-
-**Terminal 3 — GUI**
-
-```bash
-ros2 run rx200_moveit_control rx200_gui
-```
-
-Keep all terminals open while using the project.
-
-## Usage
-
-Once the GUI opens, enter the pick and place coordinates in the corresponding fields:
-
-- **Pick:** X, Y, Z coordinates of the object.
-- **Place:** X, Y, Z coordinates of the destination.
-
-Enter the coordinates as numerical values in metres, then click the submit button to send the request.
-
-The input manager checks the coordinates before sending them to the action client. The GUI displays the robot's status during execution.
-
-You can enter new coordinates after the movement is finished, without restarting the nodes or rebuilding the workspace.
-
-## Limits 
-
-There are limits to valid coordinates that the system will accept that are handled by the GUI. 
-Negative values of z are rejected and the max z height is 0.4m 
-
-Through testing of the physical arm, the max reliable reach was determined to be 0.55m and the minumum was 0.275m 
-Coordinates within 0.03m in the same axis (i.e. only change x from 0.4 - 0.37) are treated as the same coordinate 
-
-These limits are in place to prevent potentially unsafe movement of the robot arm and due to the slight error in location that arises during movement
+The order runs from the bottom of the stack to the top. The action client moves to an observation pose, waits for the current colour, and reports progress on `/robot_status`.
 
 ## Team Members
 

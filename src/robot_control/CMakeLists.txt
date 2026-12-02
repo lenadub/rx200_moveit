@@ -25,6 +25,8 @@ endif()
 
 install(DIRECTORY
   launch
+  meshes
+  urdf
   DESTINATION share/robot_control
   )
 
