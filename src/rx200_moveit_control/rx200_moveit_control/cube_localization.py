@@ -11,6 +11,7 @@ from tf2_geometry_msgs import do_transform_point
 from geometry_msgs.msg import PointStamped
 from rclpy.time import Time
 from std_msgs.msg import Header
+from geometry_msgs.msg import Pose, PoseArray
 
 class CubeLocalization:
     def __init__(self, node):
@@ -38,6 +39,9 @@ class CubeLocalization:
         self.marker_publisher = self.node.create_publisher(MarkerArray, '/cube_localization/markers', 10)
 
         self.node.get_logger().info("Initializing cube localization service client")
+
+        #Publishes coordinates in the following order: red, yellow, blue. If a cube is not detected, the coordinates will be NaN.
+        self.position_publisher = self.node.create_publisher(PoseArray, '/cube_localization/positions', 10)
 
     def color_classification(self, r, g, b):
 
@@ -118,10 +122,32 @@ class CubeLocalization:
 
         self.marker_publisher.publish(marker_array)
 
+    def publish_positions(self, header, robot_centers):
+        msg = PoseArray()
+        msg.header = header
+
+        for color in ["red", "yellow", "blue"]:
+            center = robot_centers[color]
+            pose = Pose()
+            if center is not None:
+                pose.position.x = float(center[0])
+                pose.position.y = float(center[1])
+                pose.position.z = float(center[2])
+            else:
+                pose.position.x = float('nan')
+                pose.position.y = float('nan')
+                pose.position.z = float('nan')
+
+            pose.orientation.w = 1.0
+
+            msg.poses.append(pose)
+
+        self.position_publisher.publish(msg)
+
     def get_transformed_point(self, header):
 
         try:
-            timestamp = Time.from_msg
+            timestamp = Time.from_msg(header.stamp)
 
             if timestamp.nanoseconds == 0:
                 self.node.get_logger().warning("No valid tranformation found", throttle_duration_sec=2.0)
@@ -185,14 +211,17 @@ class CubeLocalization:
         robot_centers = {}
 
         for color, center in camera_centers.items():
-            robot_centers = self.transform_center(center, msg.header, transform)
-            robot_centers[color] = self.smooth_center(color, robot_centers)
+            robot_center = self.transform_center(center, msg.header, transform)
+            robot_centers[color] = self.smooth_center(color, robot_center)
 
         robot_header = Header()
         robot_header.frame_id = self.target_frame
         robot_header.stamp = msg.header.stamp
 
         self.publish_markers(robot_header, robot_centers)
+        self.publish_positions(robot_header, robot_centers)
+
+        output = ""
 
         output += f"Total points: {len(red_points) + len(yellow_points) + len(blue_points)}\n"
 
