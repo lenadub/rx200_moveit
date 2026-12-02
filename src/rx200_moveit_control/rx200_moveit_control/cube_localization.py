@@ -1,9 +1,7 @@
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
-import math
 import struct
 from collections import deque
 from visualization_msgs.msg import Marker, MarkerArray
@@ -27,9 +25,9 @@ class CubeLocalization:
 
         self.cloud_subscriber = self.node.create_subscription(
             PointCloud2,
-            self.node.declare_parameter('pointcloud_topic', '/pc_filter/pointcloud/objects').value,
+            '/pc_filter/pointcloud/objects',
             self.cloud_callback,
-            qos_profile_sensor_data
+            10
         )
 
         self.center_history = {
@@ -40,15 +38,10 @@ class CubeLocalization:
 
         self.marker_publisher = self.node.create_publisher(MarkerArray, '/cube_localization/markers', 10)
 
-        self.node.get_logger().info("Initializing cube localization")
+        self.node.get_logger().info("Initializing cube localization service client")
 
         #Publishes coordinates in the following order: red, yellow, blue. If a cube is not detected, the coordinates will be NaN.
         self.position_publisher = self.node.create_publisher(PoseArray, '/cube_localization/positions', 10)
-
-        self.detection_publishers = {
-            color: self.node.create_publisher(PointStamped, f'cube_detection/{color}', 10)
-            for color in self.center_history
-        }
 
     def color_classification(self, r, g, b):
 
@@ -186,36 +179,6 @@ class CubeLocalization:
 
         return (transformed_point.point.x, transformed_point.point.y, transformed_point.point.z)
 
-    def top_center(self, points, header, transform):
-        if len(points) < 30:
-            return None
-
-        # Project onto the robot's vertical axis before choosing the top surface.
-        rotation = transform.transform.rotation
-        zx = 2 * (rotation.x * rotation.z - rotation.w * rotation.y)
-        zy = 2 * (rotation.y * rotation.z + rotation.w * rotation.x)
-        zz = 1 - 2 * (rotation.x ** 2 + rotation.y ** 2)
-        heights = [zx * x + zy * y + zz * z for x, y, z in points]
-        top = sorted(heights)[int(0.95 * (len(heights) - 1))]
-        surface = [point for point, height in zip(points, heights) if abs(height - top) <= 0.003]
-        if len(surface) < 5:
-            return None
-
-        center = tuple(math.fsum(axis) / len(surface) for axis in zip(*surface))
-        return self.transform_center(center, header, transform)
-
-    def publish_detections(self, robot_header, cloud_header, points_by_color, transform):
-        if transform is None:
-            return
-        for color, points in points_by_color.items():
-            center = self.top_center(points, cloud_header, transform)
-            if center is None:
-                continue
-            detection = PointStamped()
-            detection.header = robot_header
-            detection.point.x, detection.point.y, detection.point.z = center
-            self.detection_publishers[color].publish(detection)
-
     def cloud_callback(self, msg):
         points = point_cloud2.read_points(msg, field_names=("x", "y", "z", "rgb"), skip_nans=True)
         red_points = []
@@ -224,9 +187,7 @@ class CubeLocalization:
         for point in points:
             x, y, z, rgb = point
 
-            if not all(map(math.isfinite, (x, y, z))):
-                continue
-            rgb_int = int(rgb) if hasattr(rgb, '__index__') else struct.unpack('I', struct.pack('f', rgb))[0]
+            rgb_int = struct.unpack('I', struct.pack('f', rgb))[0]
 
             r = (rgb_int >> 16) & 255
             g = (rgb_int >> 8) & 255
@@ -259,11 +220,6 @@ class CubeLocalization:
 
         self.publish_markers(robot_header, robot_centers)
         self.publish_positions(robot_header, robot_centers)
-        self.publish_detections(
-            robot_header, msg.header,
-            {'red': red_points, 'yellow': yellow_points, 'blue': blue_points},
-            transform,
-        )
 
         output = ""
 
@@ -292,7 +248,7 @@ class CubeLocalization:
 def main(args=None):
     rclpy.init(args=args)
     node = Node('cube_localization')
-    CubeLocalization(node)
+    cube_localization = CubeLocalization(node)
 
     try:
         rclpy.spin(node)
@@ -301,7 +257,7 @@ def main(args=None):
     finally:
         node.destroy_node()
         if rclpy.ok():
-            rclpy.shutdown()
+          rclpy.shutdown()
 
 if __name__ == '__main__':
     main()

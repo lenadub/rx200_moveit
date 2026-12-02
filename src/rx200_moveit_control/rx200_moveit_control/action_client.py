@@ -16,7 +16,7 @@ from moveit_msgs.msg import (
 )
 from moveit_msgs.action import MoveGroup
 from shape_msgs.msg import SolidPrimitive
-from geometry_msgs.msg import PointStamped, PoseStamped, Quaternion
+from geometry_msgs.msg import PoseArray, PoseStamped, Quaternion
 
 
 CUBE_COLOURS = ('red', 'yellow', 'blue')
@@ -72,11 +72,9 @@ class RX200MoveItActionClient(Node):
         self.declare_parameter('observation_yaw_degrees_2', -0.176)
         self.declare_parameter('observation_view', 1)
         self.create_subscription(String, 'stack_order', self.set_stack_order, 10)
-        for colour in CUBE_COLOURS:
-            self.create_subscription(
-                PointStamped, f'cube_detection/{colour}',
-                lambda msg, colour=colour: self.on_cube_detection(msg, colour), 10,
-            )
+        self.create_subscription(
+            PoseArray, '/cube_localization/positions', self.on_cube_positions, 10,
+        )
 #Checking if MoveIt server is available 
         self.get_logger().info('RX200 MoveIt client started; waiting for MoveIt')
         self.server_timer = self.create_timer(1.0, self.check_moveit_server)
@@ -212,13 +210,15 @@ class RX200MoveItActionClient(Node):
         age = now - Time.from_msg(stamp, clock_type=now.clock_type)
         return 0 <= age.nanoseconds <= 500_000_000
 
-    def on_cube_detection(self, msg, colour):
-        if self.busy or not self.stack_order or colour != self.stack_order[self.stack_level]:
+    def on_cube_positions(self, msg):
+        if self.busy or not self.stack_order or len(msg.poses) != len(CUBE_COLOURS):
             return
         if msg.header.frame_id != self.ref_frame or not self.sample_is_fresh(msg.header.stamp):
             return
-        x, y, top_z = msg.point.x, msg.point.y, msg.point.z
-        if not all(map(math.isfinite, (x, y, top_z))) or not self.validate_position(x, y):
+        colour = self.stack_order[self.stack_level]
+        position = msg.poses[CUBE_COLOURS.index(colour)].position
+        x, y, centre_z = position.x, position.y, position.z
+        if not all(map(math.isfinite, (x, y, centre_z))) or not self.validate_position(x, y):
             return
         if not self._client.server_is_ready():
             self.get_logger().warning('MoveIt is unavailable')
@@ -241,10 +241,10 @@ class RX200MoveItActionClient(Node):
         if not all(-90.0 <= pitch <= 90.0 for pitch in (pick_pitch, place_pitch)):
             self.get_logger().warning('Set pickup and placement pitch between -90 and 90 degrees')
             return
-        pick_z = top_z - height
+        pick_z = site[2]
         place_z = site[2] + self.stack_level * height
         if (
-            abs(pick_z - site[2]) > 0.02 or math.hypot(x - site[0], y - site[1]) < 2 * height
+            abs(centre_z - (pick_z + height / 2)) > 0.02 or math.hypot(x - site[0], y - site[1]) < 2 * height
             or max(pick_z + self.pick_clearance, place_z + self.place_clearance) > 0.4
         ):
             self.get_logger().warning('Detected cube must be on the table and clear of the stack site')
