@@ -4,7 +4,6 @@ import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
 from rclpy.time import Time
-from tf2_ros import Buffer, TransformListener
 from std_msgs.msg import String
 from moveit_msgs.msg import (
     MotionPlanRequest,
@@ -20,9 +19,6 @@ from geometry_msgs.msg import PoseArray, PoseStamped, Quaternion
 
 
 CUBE_COLOURS = ('red', 'yellow', 'blue')
-PICK_XY_TOLERANCE = 0.004
-MAX_HOVER_XY_CORRECTION = 0.020
-MIN_HOVER_IMPROVEMENT = 0.001
 
 
 class RX200MoveItActionClient(Node):
@@ -31,9 +27,6 @@ class RX200MoveItActionClient(Node):
         super().__init__('action_client')
 #connecting to the MoveIt action server 
         self._client = ActionClient(self, MoveGroup, '/move_action')
-        # Read the measured tool pose for pickup alignment.
-        self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self)
 
 #Identifying the rx200 joints
         self.arm_group = 'interbotix_arm'
@@ -143,68 +136,6 @@ class RX200MoveItActionClient(Node):
             raise ValueError('Check the observation position and orientation parameters')
         return ('observe', (*xyz, *rpy), f'move to observation view {view}')
 
-    def check_pick_alignment(self, target, *, allow_correction, at_grasp=False):
-        transform = self.tf_buffer.lookup_transform(self.ref_frame, self.ee_link, Time())
-        if not self.sample_is_fresh(transform.header.stamp):
-            raise ValueError('Cannot verify pickup alignment with stale tool TF')
-        actual = transform.transform.translation
-        x, y, z = target
-        dx, dy = x - actual.x, y - actual.y
-        error = math.hypot(dx, dy)
-        if not math.isfinite(error):
-            raise ValueError('Cannot verify pickup alignment with invalid tool coordinates')
-        if at_grasp:
-            self.check_grasp_alignment(dx, dy, transform.transform.rotation)
-            self.step_index += 1
-            self.send_next_step()
-            return
-        self.get_logger().info(
-            f'Pickup XY error: {error * 1000:.1f} mm; '
-            f'target minus actual ({dx * 1000:+.1f}, {dy * 1000:+.1f}) mm'
-        )
-        if error <= PICK_XY_TOLERANCE:
-            self.step_index += 1
-        elif allow_correction and error <= MAX_HOVER_XY_CORRECTION:
-            if not math.isfinite(actual.z) or actual.z < z - 0.050:
-                raise ValueError('Tool is too low for an automatic hover correction')
-            previous_error = self.hover_correction_error
-            if previous_error is not None and error > previous_error - MIN_HOVER_IMPROVEMENT:
-                raise ValueError('Hover correction did not improve XY alignment enough')
-            previous_kind, previous_pose, _ = self.sequence_steps[self.step_index - 1]
-            previous_x, previous_y = previous_pose[:2]
-            corrected = (previous_x + dx, previous_y + dy, z)
-            if math.hypot(corrected[0] - x, corrected[1] - y) > MAX_HOVER_XY_CORRECTION:
-                raise ValueError('Total hover correction would exceed 20 mm')
-            if not self.validate_position(*corrected[:2]):
-                raise ValueError('Automatic hover correction would exceed the workspace')
-            self.hover_correction_error = error
-            recheck = 'align_pick' if previous_error is None else 'check_pick_xy'
-            self.get_logger().info(
-                f'Automatic hover correction X/Y: ({dx * 1000:+.1f}, {dy * 1000:+.1f}) mm'
-            )
-            self.sequence_steps[self.step_index:self.step_index + 1] = [
-                (previous_kind, (*corrected, *previous_pose[3:]), 'correct pickup hover'),
-                (recheck, target, 'recheck hover alignment'),
-            ]
-        else:
-            raise ValueError(f'Pickup XY error is {error * 1000:.1f} mm; stopping the sequence')
-        self.send_next_step()
-
-    def check_grasp_alignment(self, dx, dy, rotation):
-        across_x = 2 * (rotation.x * rotation.y - rotation.w * rotation.z)
-        across_y = 1 - 2 * (rotation.x ** 2 + rotation.z ** 2)
-        length = math.hypot(across_x, across_y)
-        if not math.isfinite(length) or length < 1e-6:
-            raise ValueError('Cannot determine the jaw direction from tool TF')
-        along = (across_y * dx - across_x * dy) / length
-        across = (across_x * dx + across_y * dy) / length
-        self.get_logger().info(
-            f'Grasp alignment: {along * 1000:+.1f} mm along jaws, '
-            f'{across * 1000:+.1f} mm across jaws'
-        )
-        if abs(across) > PICK_XY_TOLERANCE:
-            raise ValueError('Grasp alignment is outside the along-jaw or across-jaw tolerance')
-
     def sample_is_fresh(self, stamp):
         now = self.get_clock().now()
         age = now - Time.from_msg(stamp, clock_type=now.clock_type)
@@ -256,10 +187,8 @@ class RX200MoveItActionClient(Node):
         place_target = (place_x, place_y, place_z + place_offset)
         steps = [
             ('pitched_arm', (*pick_hover, pick_pitch), 'above pick'),
-            ('align_pick', pick_hover, 'check hover alignment'),
             ('gripper', True, 'open gripper'),
             ('pitched_arm', (*pick_target, pick_pitch), 'lower to pick'),
-            ('check_grasp_xy', pick_target, 'check grasp alignment'),
             ('gripper', False, 'grasp object'),
             ('pitched_arm', (*pick_hover, pick_pitch), 'lift object'),
             ('pitched_arm', (*place_hover, place_pitch), 'above place'),
@@ -278,7 +207,6 @@ class RX200MoveItActionClient(Node):
     def start_sequence(self, steps):
         self.sequence_steps = steps
         self.step_index = 0
-        self.hover_correction_error = None
         self.busy = True
 
 #Publishes that the rx200 is performing a task
@@ -310,10 +238,6 @@ class RX200MoveItActionClient(Node):
         try:
             if kind == 'pitched_arm':
                 self.send_ee_pose(*value[:3], pitch_degrees=value[3])
-            elif kind in ('align_pick', 'check_pick_xy', 'check_grasp_xy'):
-                self.check_pick_alignment(
-                    value, allow_correction=kind == 'align_pick', at_grasp=kind == 'check_grasp_xy'
-                )
             elif kind == 'observe':
                 self.send_ee_pose(
                     *value[:3], roll_degrees=value[3], pitch_degrees=value[4],
