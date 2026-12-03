@@ -51,7 +51,7 @@ class RX200MoveItActionClient(Node):
         self.moving_to_observation = False
         self.declare_parameter('stack_xyz', [0.0, 0.0, 0.0])
         self.declare_parameter('cube_height', 0.0)
-        self.declare_parameter('grasp_offset', 0.045)
+        self.declare_parameter('grasp_offset', 0.035)
         self.declare_parameter('pick_pitch_degrees', 0.0)
         self.declare_parameter('place_pitch_degrees', 0.0)
         self.declare_parameter('place_offset', 0.0)
@@ -337,14 +337,11 @@ class RX200MoveItActionClient(Node):
         jc.joint_name = self.gripper_joint
 #Measured Gripper values to grip the object safely
         open_position = 0.037 if self.stack_order else 0.045
-        GRIPPER_CLOSED = 0.031
+        GRIPPER_CLOSED = 0.030
 
         
 
-        if position is not None:
-            jc.position = float(position)
-        else:
-            jc.position = open_position if open else GRIPPER_CLOSED
+        jc.position = open_position if open_gripper else GRIPPER_CLOSED
 
         jc.tolerance_above = 0.001
         jc.tolerance_below = 0.001
