@@ -5,13 +5,11 @@ from sensor_msgs_py import point_cloud2
 import struct
 from collections import deque
 from visualization_msgs.msg import Marker, MarkerArray
-from tf2_ros import Buffer, TransformListener
-from tf2_ros import TransformException
+from tf2_ros import Buffer, TransformListener, TransformException
 from tf2_geometry_msgs import do_transform_point
-from geometry_msgs.msg import PointStamped
+from geometry_msgs.msg import PointStamped, Pose, PoseArray
 from rclpy.time import Time
 from std_msgs.msg import Header
-from geometry_msgs.msg import Pose, PoseArray
 
 class CubeLocalization:
     def __init__(self, node):
@@ -30,6 +28,7 @@ class CubeLocalization:
             10
         )
 
+        #Store the last 5 detected centers for each color to smooth the position
         self.center_history = {
             "red": deque(maxlen=5),
             "yellow": deque(maxlen=5),
@@ -38,7 +37,7 @@ class CubeLocalization:
 
         self.marker_publisher = self.node.create_publisher(MarkerArray, '/cube_localization/markers', 10)
 
-        self.node.get_logger().info("Initializing cube localization service client")
+        self.node.get_logger().info("Initializing cube localization")
 
         #Publishes coordinates in the following order: red, yellow, blue. If a cube is not detected, the coordinates will be NaN.
         self.position_publisher = self.node.create_publisher(PoseArray, '/cube_localization/positions', 10)
@@ -55,6 +54,7 @@ class CubeLocalization:
 
     def calculate_cube_center(self, points):
 
+        #under 30 points, we cannot conclude this is a cube
         if len(points) < 30:
             return None
 
@@ -65,6 +65,8 @@ class CubeLocalization:
         return (x, y, z)
 
     def smooth_center(self, color, center):
+        """Takes the last five detected positions and calculates their average
+        to reduce large variations between consecutive detections."""
         history = self.center_history[color]
         if center is None:
             history.clear()
@@ -79,6 +81,8 @@ class CubeLocalization:
         return (x, y, z)
 
     def publish_markers(self, header, centers):
+        """Display the cube centers in Rviz if they are detected.
+        Helps debugging cube detection."""
 
         marker_array = MarkerArray()
 
@@ -96,6 +100,7 @@ class CubeLocalization:
             marker.id = index
             marker.type = Marker.SPHERE
 
+            # if the cube is not detected the marker doesn't appear
             if center is None:
                 marker.action = Marker.DELETE
             else:
@@ -123,6 +128,7 @@ class CubeLocalization:
         self.marker_publisher.publish(marker_array)
 
     def publish_positions(self, header, robot_centers):
+        """Sends the positions to the action client"""
         msg = PoseArray()
         msg.header = header
 
@@ -166,6 +172,7 @@ class CubeLocalization:
             return None
 
     def transform_center(self, center, header, transform):
+        """transform cube center coordinates from camera frame to robot base frame"""
         if center is None or transform is None:
             return None
 
@@ -180,6 +187,7 @@ class CubeLocalization:
         return (transformed_point.point.x, transformed_point.point.y, transformed_point.point.z)
 
     def cloud_callback(self, msg):
+        # Read the point cloud
         points = point_cloud2.read_points(msg, field_names=("x", "y", "z", "rgb"), skip_nans=True)
         red_points = []
         yellow_points = []
@@ -187,12 +195,14 @@ class CubeLocalization:
         for point in points:
             x, y, z, rgb = point
 
+            #Extracting RGB value
             rgb_int = struct.unpack('I', struct.pack('f', rgb))[0]
 
             r = (rgb_int >> 16) & 255
             g = (rgb_int >> 8) & 255
             b = rgb_int & 255
 
+            #Classify point by color
             color = self.color_classification(r, g, b)
             if color == "red":
                 red_points.append((x, y, z))
@@ -201,12 +211,14 @@ class CubeLocalization:
             elif color == "blue":
                 blue_points.append((x, y, z))
 
+        #Calculate cube centers in camera frame
         camera_centers = {
             "red": self.calculate_cube_center(red_points),
             "yellow": self.calculate_cube_center(yellow_points),
             "blue": self.calculate_cube_center(blue_points)
         }
 
+        #Transform cube centers to robot base frame and smoothing the positions
         transform = self.get_transformed_point(msg.header)
         robot_centers = {}
 
@@ -214,6 +226,7 @@ class CubeLocalization:
             robot_center = self.transform_center(center, msg.header, transform)
             robot_centers[color] = self.smooth_center(color, robot_center)
 
+        #Publish markers and positions
         robot_header = Header()
         robot_header.frame_id = self.target_frame
         robot_header.stamp = msg.header.stamp
@@ -221,6 +234,7 @@ class CubeLocalization:
         self.publish_markers(robot_header, robot_centers)
         self.publish_positions(robot_header, robot_centers)
 
+        #Logging for debugging
         output = ""
 
         output += f"Total points: {len(red_points) + len(yellow_points) + len(blue_points)}\n"
