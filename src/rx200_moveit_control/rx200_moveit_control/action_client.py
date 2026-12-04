@@ -15,7 +15,8 @@ from moveit_msgs.msg import (
 )
 from moveit_msgs.action import MoveGroup
 from shape_msgs.msg import SolidPrimitive
-from geometry_msgs.msg import PoseArray, PoseStamped, Quaternion
+from geometry_msgs.msg import Pose, PoseArray, Quaternion
+from tf2_ros import Buffer, TransformListener
 
 
 CUBE_COLOURS = ('red', 'yellow', 'blue')
@@ -27,6 +28,8 @@ class RX200MoveItActionClient(Node):
         super().__init__('action_client')
 #connecting to the MoveIt action server 
         self._client = ActionClient(self, MoveGroup, '/move_action')
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
 
 #Identifying the rx200 joints
         self.arm_group = 'interbotix_arm'
@@ -41,6 +44,8 @@ class RX200MoveItActionClient(Node):
         self.busy = False
         self.sequence_steps = []
         self.step_index = 0
+        self.grasp_pitch_degrees = None
+        self.grasp_wrist_z = None
 
 #Creating a timer to allow the rx200 to settle in between movements within a task - preventing position mismatch
         self.settle_timer = None
@@ -49,11 +54,13 @@ class RX200MoveItActionClient(Node):
         self.stack_order = ()
         self.stack_level = 0
         self.moving_to_observation = False
+        self.observed_view = None
+        self.observation_timer = None
         self.declare_parameter('stack_xyz', [0.0, 0.0, 0.0])
         self.declare_parameter('cube_height', 0.0)
-        self.declare_parameter('grasp_offset', 0.035)
-        self.declare_parameter('pick_pitch_degrees', 0.0)
-        self.declare_parameter('place_pitch_degrees', 0.0)
+        self.declare_parameter('grasp_offset', 0.030)
+        self.declare_parameter('automatic_pick_pitch', True)
+        self.declare_parameter('pick_pitch_degrees', 20.0)
         self.declare_parameter('place_offset', 0.0)
         self.declare_parameter('observation_xyz', [0.147, 0.0, 0.374])
         self.declare_parameter('observation_roll_degrees', 0.0)
@@ -64,6 +71,7 @@ class RX200MoveItActionClient(Node):
         self.declare_parameter('observation_pitch_degrees_2', 35.596)
         self.declare_parameter('observation_yaw_degrees_2', -0.176)
         self.declare_parameter('observation_view', 1)
+        self.declare_parameter('observation_fallback_seconds', 2.0)
         self.create_subscription(String, 'stack_order', self.set_stack_order, 10)
         self.create_subscription(
             PoseArray, '/cube_localization/positions', self.on_cube_positions, 10,
@@ -90,6 +98,7 @@ class RX200MoveItActionClient(Node):
             self.publish_status('IDLE')
 
     def clear_stack(self):
+        self.cancel_observation_fallback()
         self.stack_order = ()
         self.moving_to_observation = False
 
@@ -114,14 +123,41 @@ class RX200MoveItActionClient(Node):
         self.stack_order = order
         self.stack_level = 0
         self.moving_to_observation = True
-        self.start_sequence([step])
+        self.start_sequence([('gripper', True, 'open gripper'), step])
 
     def ready_for_cube(self):
         self.publish_status('IDLE')
-        self.get_logger().info(f'Waiting for {self.stack_order[self.stack_level]} cube detection')
+        colour = self.stack_order[self.stack_level]
+        self.get_logger().info(f'Waiting for {colour} cube detection at observation view {self.observed_view}')
+        delay = self.get_parameter('observation_fallback_seconds').value
+        if self.observed_view == 1 and math.isfinite(delay) and delay > 0.0:
+            self.observation_timer = self.create_timer(delay, self.try_second_observation_view)
 
-    def observation_step(self):
-        view = self.get_parameter('observation_view').value
+    def cancel_observation_fallback(self):
+        if self.observation_timer is not None:
+            self.observation_timer.cancel()
+            self.destroy_timer(self.observation_timer)
+            self.observation_timer = None
+
+    def try_second_observation_view(self):
+        if self.observation_timer is None:
+            return
+        self.cancel_observation_fallback()
+        if self.busy or not self.stack_order:
+            return
+        try:
+            step = self.observation_step(view=2)
+        except ValueError as exc:
+            self.fail_sequence(f'Cannot switch to observation view 2: {exc}')
+            return
+        colour = self.stack_order[self.stack_level]
+        self.get_logger().info(f'No usable {colour} cube detection at view 1. Switching to view 2.')
+        self.moving_to_observation = True
+        self.start_sequence([step])
+
+    def observation_step(self, view=None):
+        if view is None:
+            view = self.get_parameter('observation_view').value
         if view not in (1, 2):
             raise ValueError('Set observation_view to 1 or 2')
         suffix = '_2' if view == 2 else ''
@@ -134,7 +170,7 @@ class RX200MoveItActionClient(Node):
             or any(abs(angle) > 180 for angle in rpy)
         ):
             raise ValueError('Check the observation position and orientation parameters')
-        return ('observe', (*xyz, *rpy), f'move to observation view {view}')
+        return ('observe', (*xyz, *rpy, view), f'move to observation view {view}')
 
     def sample_is_fresh(self, stamp):
         now = self.get_clock().now()
@@ -157,9 +193,10 @@ class RX200MoveItActionClient(Node):
         site = self.get_parameter('stack_xyz').value
         height = self.get_parameter('cube_height').value
         offset = self.get_parameter('grasp_offset').value
-        place_offset = self.get_parameter('place_offset').value or offset
+        place_offset_override = self.get_parameter('place_offset').value
+        place_offset = place_offset_override or offset
+        automatic_pitch = self.get_parameter('automatic_pick_pitch').value
         pick_pitch = self.get_parameter('pick_pitch_degrees').value
-        place_pitch = self.get_parameter('place_pitch_degrees').value
         if (
             len(site) != 3 or not all(map(math.isfinite, (*site, height, offset, place_offset)))
             or not self.validate_position(*site[:2])
@@ -169,8 +206,8 @@ class RX200MoveItActionClient(Node):
         ):
             self.get_logger().warning('Check stack_xyz, cube_height, grasp_offset and place_offset')
             return
-        if not all(-90.0 <= pitch <= 90.0 for pitch in (pick_pitch, place_pitch)):
-            self.get_logger().warning('Set pickup and placement pitch between -90 and 90 degrees')
+        if not automatic_pitch and not -90.0 <= pick_pitch <= 90.0:
+            self.get_logger().warning('Set manual pickup pitch between -90 and 90 degrees')
             return
         pick_z = site[2]
         place_z = site[2] + self.stack_level * height
@@ -185,14 +222,24 @@ class RX200MoveItActionClient(Node):
         pick_target = (x, y, pick_z + offset)
         place_hover = (place_x, place_y, place_z + self.place_clearance)
         place_target = (place_x, place_y, place_z + place_offset)
+        placement_height_change = place_z - pick_z if automatic_pitch and not place_offset_override else None
+        if automatic_pitch:
+            reach = max(math.hypot(x, y), math.hypot(place_x, place_y))
+            pitches = self.pick_pitch_options(reach, place_hover[2])
+            pick_step = ('automatic_pick', (*pick_target, pitches), 'move to pick')
+            minimum_lift_z = pick_z + min(self.pick_clearance, offset + height + 0.005)
+            lift_step = ('lift_from_pick', (*pick_hover, minimum_lift_z), 'lift object')
+            place_pitch = None  # Use the measured grasp pitch when these steps run.
+        else:
+            pick_step = ('pitched_arm', (*pick_target, pick_pitch), 'move to pick')
+            lift_step = ('pitched_arm', (*pick_hover, pick_pitch), 'lift object')
+            place_pitch = pick_pitch
         steps = [
-            ('pitched_arm', (*pick_hover, pick_pitch), 'above pick'),
-            ('gripper', True, 'open gripper'),
-            ('pitched_arm', (*pick_target, pick_pitch), 'lower to pick'),
+            pick_step,
             ('gripper', False, 'grasp object'),
-            ('pitched_arm', (*pick_hover, pick_pitch), 'lift object'),
+            lift_step,
             ('pitched_arm', (*place_hover, place_pitch), 'above place'),
-            ('pitched_arm', (*place_target, place_pitch), 'lower to place'),
+            ('place_cube', (*place_target, place_pitch, placement_height_change), 'lower to place'),
             ('gripper', True, 'release object'),
             ('pitched_arm', (*place_hover, place_pitch), 'lift gripper'),
         ]
@@ -205,8 +252,11 @@ class RX200MoveItActionClient(Node):
         self.start_sequence(steps)
 
     def start_sequence(self, steps):
+        self.cancel_observation_fallback()
         self.sequence_steps = steps
         self.step_index = 0
+        self.grasp_pitch_degrees = None
+        self.grasp_wrist_z = None
         self.busy = True
 
 #Publishes that the rx200 is performing a task
@@ -236,8 +286,46 @@ class RX200MoveItActionClient(Node):
         self.get_logger().info(f'Step {self.step_index + 1}: {label}')
 
         try:
-            if kind == 'pitched_arm':
-                self.send_ee_pose(*value[:3], pitch_degrees=value[3])
+            if kind in ('pitched_arm', 'place_cube'):
+                x, y, z, pitch = value[:4]
+                if pitch is None:
+                    pitch = self.grasp_pitch_degrees
+                if pitch is None:
+                    self.fail_sequence('Grasp pitch is unavailable for placement')
+                    return
+                if kind == 'place_cube':
+                    height_change = value[4]
+                    if height_change is not None:
+                        z = self.grasp_wrist_z + height_change
+                    self.send_ee_pose(x, y, z, pitch_degrees=pitch, position_tolerance=0.003)
+                else:
+                    self.send_ee_pose(x, y, z, pitch_degrees=pitch)
+            elif kind == 'automatic_pick':
+                x, y, z, pitches = value
+                yaw = math.atan2(y, x)
+                orientations = [
+                    self.arm_orientation(0.0, math.radians(pitch), yaw)
+                    for pitch in pitches
+                ]
+                self.get_logger().info(f'Pickup pitch options: {pitches} deg')
+                self.send_ee_goal(x, y, z, orientations)
+            elif kind == 'lift_from_pick':
+                x, y, z, minimum_z = value
+                grasp = self.tf_buffer.lookup_transform(self.ref_frame, self.ee_link, Time())
+                if not self.sample_is_fresh(grasp.header.stamp):
+                    self.fail_sequence('Gripper transform is stale at pickup')
+                    return
+                self.grasp_wrist_z = grasp.transform.translation.z
+                rotation = grasp.transform.rotation
+                yaw = math.atan2(y, x)
+                forward_x = 1.0 - 2.0 * (rotation.y**2 + rotation.z**2)
+                forward_y = 2.0 * (rotation.w * rotation.z + rotation.x * rotation.y)
+                forward_down = 2.0 * (rotation.w * rotation.y - rotation.z * rotation.x)
+                forward_radial = forward_x * math.cos(yaw) + forward_y * math.sin(yaw)
+                self.grasp_pitch_degrees = math.degrees(math.atan2(forward_down, forward_radial))
+                self.get_logger().info(f'Pickup wrist pitch: {self.grasp_pitch_degrees:.1f} deg')
+                self.get_logger().info(f'Lift target height: {minimum_z:.3f} to {z:.3f} m')
+                self.send_ee_goal(x, y, z, [rotation], minimum_z=minimum_z)
             elif kind == 'observe':
                 self.send_ee_pose(
                     *value[:3], roll_degrees=value[3], pitch_degrees=value[4],
@@ -248,6 +336,17 @@ class RX200MoveItActionClient(Node):
         except Exception as exc:
             self.fail_sequence(f'Could not send {label}: {exc}')
 
+    @staticmethod
+    def pick_pitch_options(reach, placement_hover_z):
+        # Taller placement goals need more wrist clearance to keep the grasp pitch.
+        if reach <= 0.42:
+            if placement_hover_z > 0.20:
+                return (65.0, 70.0, 72.0)
+            return (75.0, 80.0, 83.0)
+        if reach <= 0.50:
+            return (50.0, 55.0, 60.0, 65.0, 70.0, 75.0)
+        return (10.0, 20.0, 30.0)
+
     def fail_sequence(self, reason):
         self.get_logger().error(reason)
         self.clear_stack()
@@ -256,38 +355,38 @@ class RX200MoveItActionClient(Node):
 
 #Creating the end-effector pose
     def send_ee_pose(self, x, y, z, *,
-                     pitch_degrees=0.0, roll_degrees=0.0, yaw_degrees=None):
-    
-        p = PoseStamped()
-        p.header.frame_id = self.ref_frame
-        p.header.stamp = self.get_clock().now().to_msg()
-        p.pose.position.x = float(x)
-        p.pose.position.y = float(y)
-        p.pose.position.z = float(z)
+                     pitch_degrees=0.0, roll_degrees=0.0, yaw_degrees=None,
+                     position_tolerance=0.005):
         yaw = math.atan2(y, x) if yaw_degrees is None else math.radians(yaw_degrees)
         roll = math.radians(roll_degrees)
         pitch = math.radians(pitch_degrees)
+        self.get_logger().info(
+            f'Pose target: ({x:.3f}, {y:.3f}, {z:.3f}), '
+            f'pitch={pitch_degrees:.1f} deg, '
+            f'yaw={math.degrees(yaw):.1f} deg, frame={self.ref_frame}'
+        )
+        self.send_ee_goal(
+            x, y, z, [self.arm_orientation(roll, pitch, yaw)],
+            position_tolerance=position_tolerance,
+        )
 
+    @staticmethod
+    def arm_orientation(roll, pitch, yaw):
         cos_roll = math.cos(roll / 2)
-        sine_roll =  math.sin(roll / 2)
+        sine_roll = math.sin(roll / 2)
         cos_pitch = math.cos(pitch / 2)
         sine_pitch = math.sin(pitch / 2)
         cos_yaw = math.cos(yaw / 2)
         sine_yaw = math.sin(yaw / 2)
-        p.pose.orientation = Quaternion(
+        return Quaternion(
             x=sine_roll * cos_pitch * cos_yaw - cos_roll * sine_pitch * sine_yaw,
             y=cos_roll * sine_pitch * cos_yaw + sine_roll * cos_pitch * sine_yaw,
             z=cos_roll * cos_pitch * sine_yaw - sine_roll * sine_pitch * cos_yaw,
             w=cos_roll * cos_pitch * cos_yaw + sine_roll * sine_pitch * sine_yaw,
         )
-        self.get_logger().info(
-            f'Pose target: ({x:.3f}, {y:.3f}, {z:.3f}), '
-            f'pitch={math.degrees(pitch):.1f} deg, '
-            f'yaw={math.degrees(yaw):.1f} deg, frame={self.ref_frame}'
-        )
 
+    def send_ee_goal(self, x, y, z, orientations, *, minimum_z=None, position_tolerance=0.005):
         req = MotionPlanRequest()
-        
         req.group_name = self.arm_group
         req.allowed_planning_time = 7.0
         req.num_planning_attempts = 3
@@ -298,25 +397,34 @@ class RX200MoveItActionClient(Node):
         pc.header.frame_id = self.ref_frame
         pc.link_name = self.ee_link
         sp = SolidPrimitive()
-        sp.type = SolidPrimitive.SPHERE
-        sp.dimensions = [0.005]
+        target = Pose()
+        target.position.x = float(x)
+        target.position.y = float(y)
+        target.orientation.w = 1.0
+        if minimum_z is not None and minimum_z < z:
+            sp.type = SolidPrimitive.CYLINDER
+            sp.dimensions = [z - minimum_z, position_tolerance]
+            target.position.z = (minimum_z + z) / 2.0
+        else:
+            sp.type = SolidPrimitive.SPHERE
+            sp.dimensions = [position_tolerance]
+            target.position.z = float(z)
         pc.constraint_region.primitives = [sp]
-        pc.constraint_region.primitive_poses = [p.pose]
+        pc.constraint_region.primitive_poses = [target]
         pc.weight = 1.0
 
-        oc = OrientationConstraint()
-        oc.header.frame_id = self.ref_frame
-        oc.link_name = self.ee_link
-        oc.orientation = p.pose.orientation
-        oc.absolute_x_axis_tolerance = 0.05
-        oc.absolute_y_axis_tolerance = 0.05
-        oc.absolute_z_axis_tolerance = 0.05
-        oc.weight = 0.5
-
-        gc = Constraints()
-        gc.position_constraints = [pc]
-        gc.orientation_constraints = [oc]
-        req.goal_constraints = [gc]
+        for orientation in orientations:
+            oc = OrientationConstraint()
+            oc.header.frame_id = self.ref_frame
+            oc.link_name = self.ee_link
+            oc.orientation = orientation
+            oc.absolute_x_axis_tolerance = 0.05
+            oc.absolute_y_axis_tolerance = 0.05
+            oc.absolute_z_axis_tolerance = 0.05
+            oc.weight = 0.5
+            req.goal_constraints.append(Constraints(
+                position_constraints=[pc], orientation_constraints=[oc],
+            ))
 
         goal = MoveGroup.Goal()
         goal.request = req
@@ -393,11 +501,16 @@ class RX200MoveItActionClient(Node):
             if code != MoveItErrorCodes.SUCCESS:
                 self.fail_sequence(f'MoveIt failed at step {self.step_index + 1}: code {code}')
                 return
+
+            completed_kind, completed_value, _ = self.sequence_steps[self.step_index]
             self.step_index += 1
-            self.settle_timer = self.create_timer(
-                0.75 , self.resume_after_settle
-            )
-            
+            if completed_kind == 'observe':
+                self.observed_view = completed_value[6]
+                self.send_next_step()
+                return
+
+            self.settle_timer = self.create_timer(0.75, self.resume_after_settle)
+
         except Exception as exc:
             self.fail_sequence(f'Result callback error: {exc}')
 
