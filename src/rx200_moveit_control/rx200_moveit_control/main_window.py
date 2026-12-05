@@ -27,12 +27,19 @@ MIN_SEPARATION = 0.05 # smallest movement between pick and place.
 # node topics
 # near your other constants
 USER_INPUTS_TOPIC = 'user_inputs'
-ACTION_TOPIC = 'user_inputs'
+STACK_ORDER_TOPIC = 'stack_order'
+ROBOT_STATUS_TOPIC = 'robot_status' # temp, jusy syncing gui with action client topics
 
 CONNECTIONS = {
     'user_inputs': USER_INPUTS_TOPIC,
-    'action_node': ACTION_TOPIC,
+    'stack_order': STACK_ORDER_TOPIC,
+    'robot_status': ROBOT_STATUS_TOPIC,
 }
+
+# cube colours 
+CUBE_COLOURS = ('red', 'yellow', 'blue')
+COLOUR_LETTERS =  {'r': 'red', 'y': 'yellow', 'b': 'blue'}
+DEMO_STACK_ORDER = ['red', 'yellow', 'blue']
 
 
 class StatusBridge(QObject): # link between ros threads and gui
@@ -44,7 +51,8 @@ class GuiNode(Node):
         self.on_status = on_status
         self.pub = self.create_publisher(Float32MultiArray, USER_INPUTS_TOPIC, 10)
         self.create_subscription(String, 'gui_status', self.status_callback, 10)
-        
+        self.stackPub = self.create_publisher(String, 'stack_order', 10)
+
     def status_callback(self, msg):
         self.on_status(msg.data)
         
@@ -164,7 +172,7 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         self.demoButton.clicked.connect(self.on_demo)
         
     def on_stack(self):
-        order = [b.strip() for b in self.order_input.text().split(',') if b.strip()]
+        order = [c for c in self.order_input.text() if c.isalpha()] # ignore comas
         if order:
             self.lock()
         self.stackBlocksClicked.emit(order)
@@ -314,19 +322,33 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, 5000)
         
     def on_stack(self, order):
-        #PLACEHOLDER
         if not order:
             self.on_gui_status('No stack order provided')
             return
-        self.node.sendCommand('stack', order)
+        if any(c.lower() not in COLOUR_LETTERS for c in order):
+                self.on_gui_status('Invalid stack order. Use R(red), Y(yellow), B(blue) ')
+                self.tasks.set_busy(False)
+                return
+        self.send_command('stack', order)
 
-    def on_unstack(self, order):
-        #PLACEHOLDER
-        self.node.sendCommand('unstack')
+    def on_unstack(self):
+        self.send_command('unstack')
 
     def on_demo(self):
-        #PLACEHOLDER
-        self.node.sendCommand('demo', None)
+        self.send_command('demo')
+        
+    def send_command(self, command, order=None):
+        msg = String()
+        if command == 'stack':
+            msg.data = ','.join(COLOUR_LETTERS[c.lower()] for c in order)
+        elif command == 'demo':
+            msg.data = ','.join(DEMO_STACK_ORDER)
+        elif command == 'unstack':
+            msg.data = 'Unstacking Blocks'
+        else:
+            msg.data = ''
+        self.node.stackPub.publish(msg)
+        self.on_gui_status(f'Command: {command} | Order: {msg.data}')
 
 
 def main():
