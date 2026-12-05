@@ -7,12 +7,13 @@ from rclpy.node import Node
 from std_msgs.msg import Float32MultiArray, String
 
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt
-from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QSizePolicy)
+from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QLineEdit, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QSizePolicy)
 
-# GUI - Kian Curran Mahon
+# GUI - Kayla (Kian) Curran Mahon
 # kian.curranmahon.2023@mumail.ie
 # 22367856
 
+BLOCKINGTIME =10000 #block inputs for 10 seconds after sending command.
 
 # movement limits (in meteres)
 # REMINDER TO TUNE AND TEST BEFORE USING THIS WITH THE ROBOT !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -127,6 +128,66 @@ class RobotConnectionIndicator(QLabel): #robot status indicator and text for sub
         text = f'{n} subscriber(s)' if n > 0 else 'No subscribers'
         self.setText(f'<span style="color:{colour};">&#9679;</span> {self.name}: {text}')
 
+class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
+    stackBlocksClicked = pyqtSignal(list)
+    unstackBlocksClicked = pyqtSignal()
+    demoStackBlocksClicked = pyqtSignal()
+    
+    def __init__(self):
+        super().__init__('Block Stacking (A2)')
+        layout = QVBoxLayout(self)
+        
+        #unstack blocks
+        self.unstackButton = QPushButton('Unstack blocks')
+        layout.addWidget(self.unstackButton)
+        
+        # demo sequence PLACEHOLDER
+        self.demoButton = QPushButton('Demo sequence (RYB)')
+        layout.addWidget(self.demoButton)
+        
+        # stack in given order
+        stack_row=QHBoxLayout()
+        self.order_input = QLineEdit()
+        self.order_input.setPlaceholderText('Enter stack order (e.g. RYB)')
+        self.stackButton = QPushButton('Stack blocks')
+        stack_row.addWidget(self.order_input,1)
+        stack_row.addWidget(self.stackButton)
+        layout.addLayout(stack_row)
+        
+        #block inputs on button click
+        self.unlockTimer = QTimer(self)
+        self.unlockTimer.setSingleShot(True)
+        self.unlockTimer.timeout.connect(lambda: self.set_busy(False))
+        
+        self.stackButton.clicked.connect(self.on_stack)
+        self.unstackButton.clicked.connect(self.on_unstack)
+        self.demoButton.clicked.connect(self.on_demo)
+        
+    def on_stack(self):
+        order = [b.strip() for b in self.order_input.text().split(',') if b.strip()]
+        if order:
+            self.lock()
+        self.stackBlocksClicked.emit(order)
+        
+    def on_unstack(self):
+        self.lock()
+        self.unstackBlocksClicked.emit()
+        
+    def on_demo(self):
+        self.lock()
+        self.demoStackBlocksClicked.emit()
+        
+    def lock(self):
+        self.set_busy(True)
+        self.unlockTimer.start(BLOCKINGTIME)  # block inputs for 10 seconds
+        
+    def set_busy(self, busy):
+        for b in [self.stackButton, self.unstackButton, self.demoButton]:
+            b.setEnabled(not busy)
+        if not busy:
+            self.unlockTimer.stop()  
+        
+        
 
 class MainWindow(QMainWindow):
     def __init__(self, node):
@@ -138,11 +199,21 @@ class MainWindow(QMainWindow):
         central = QWidget() # define main layout
         self.setCentralWidget(central)
         self.main_layout = QVBoxLayout(central)
+        
+        stackButtonPanel = QHBoxLayout()
+        self.main_layout.addLayout(stackButtonPanel)
+        stackControls = QVBoxLayout()
+        stackButtonPanel.addLayout(stackControls, 1)
+        
 
         self.pick = PointGroup('Pick point')
         self.place = PointGroup('Place point')
         self.main_layout.addWidget(self.pick,0, Qt.AlignLeft)
         self.main_layout.addWidget(self.place, 0, Qt.AlignLeft)
+        
+        #buttons for stacking
+        self.tasks = StackButtons()
+        stackControls.addWidget(self.tasks)
 
         self.validation_label = QLabel()
         self.main_layout.addWidget(self.validation_label)
@@ -199,6 +270,11 @@ class MainWindow(QMainWindow):
 
         self.update_validation()
         self.update_connection()
+        
+        # button handlers
+        self.tasks.stackBlocksClicked.connect(self.on_stack)
+        self.tasks.unstackBlocksClicked.connect(self.on_unstack)
+        self.tasks.demoStackBlocksClicked.connect(self.on_demo)
 
     def find_error(self): # check if there are errors on pick/place points
         pick, place = self.pick.point(), self.place.point()
@@ -236,6 +312,21 @@ class MainWindow(QMainWindow):
                f'place ({place[0]:.3f}, {place[1]:.3f}, {place[2]:.3f})')
         print(msg)
         self.statusBar().showMessage(msg, 5000)
+        
+    def on_stack(self, order):
+        #PLACEHOLDER
+        if not order:
+            self.on_gui_status('No stack order provided')
+            return
+        self.node.sendCommand('stack', order)
+
+    def on_unstack(self, order):
+        #PLACEHOLDER
+        self.node.sendCommand('unstack')
+
+    def on_demo(self):
+        #PLACEHOLDER
+        self.node.sendCommand('demo', None)
 
 
 def main():
