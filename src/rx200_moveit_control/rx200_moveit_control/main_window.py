@@ -7,7 +7,7 @@ from rclpy.node import Node
 from std_msgs.msg import Float32MultiArray, String
 
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt
-from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QLineEdit, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QSizePolicy)
+from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QFrame, QLineEdit, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 # GUI - Kayla (Kian) Curran Mahon
 # kian.curranmahon.2023@mumail.ie
@@ -28,7 +28,7 @@ MIN_SEPARATION = 0.05 # smallest movement between pick and place.
 # near your other constants
 USER_INPUTS_TOPIC = 'user_inputs'
 STACK_ORDER_TOPIC = 'stack_order'
-ROBOT_STATUS_TOPIC = 'robot_status' # temp, jusy syncing gui with action client topics
+ROBOT_STATUS_TOPIC = 'robot_status'
 
 CONNECTIONS = {
     'user_inputs': USER_INPUTS_TOPIC,
@@ -53,6 +53,7 @@ class GuiNode(Node):
         self.create_subscription(String, 'gui_status', self.status_callback, 10)
         self.stackPub = self.create_publisher(String, 'stack_order', 10)
 
+        
     def status_callback(self, msg):
         self.on_status(msg.data)
         
@@ -104,7 +105,7 @@ class PointGroup(QGroupBox): # x,y,z point management
         self.x_row = AxisRow('x', AXIS_MIN, AXIS_MAX)
         self.y_row = AxisRow('y', AXIS_MIN, AXIS_MAX)
         self.z_row = AxisRow('z', Z_MIN, Z_MAX)
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.addWidget(self.x_row)
         layout.addWidget(self.y_row)
         layout.addWidget(self.z_row)
@@ -201,27 +202,53 @@ class MainWindow(QMainWindow):
     def __init__(self, node):
         super().__init__()
         self.node = node
-        self.setWindowTitle('RX200 Pick and Place - Group 2')
-        self.resize(900, 800)
+        self.setWindowTitle('RX200 EAI Project - Group 2')
+        self.resize(1200, 800)
 
         central = QWidget() # define main layout
         self.setCentralWidget(central)
         self.main_layout = QVBoxLayout(central)
         
-        stackButtonPanel = QHBoxLayout()
-        self.main_layout.addLayout(stackButtonPanel)
-        stackControls = QVBoxLayout()
-        stackButtonPanel.addLayout(stackControls, 1)
-        
+        # title above content
+        contentTitle =  QLabel('RX200 EAI Project - Group 2')
+        contentTitle.setAlignment(Qt.AlignCenter)
+        contentTitle.setStyleSheet('font-size: 24px; font-weight: bold; padding: 5px 0 5px 0;')
+        self.main_layout.addWidget(contentTitle)
+        # subtitle / instructions
+        contentSubtitle = QLabel('Use either pick/place points OR block stacking. Cannot use both at the same time. Input in one locks the other.')
+        contentSubtitle.setAlignment(Qt.AlignCenter)
+        contentSubtitle.setStyleSheet('font-size: 16px; font-weight: normal; padding: 5px 0 5px 0;')
+        self.main_layout.addWidget(contentSubtitle)
 
+        #divider line
+        divider = QFrame()
+        divider.setFrameShape(QFrame.HLine)
+        divider.setFixedHeight(1)
+        divider.setStyleSheet('background-color: #000000;')
+        self.main_layout.addWidget(divider)
+
+        # controls side by side
+        controlContentRow = QHBoxLayout()
+        self.main_layout.addLayout(controlContentRow)
+        
+        #left column for pick/place points
         self.pick = PointGroup('Pick point')
         self.place = PointGroup('Place point')
-        self.main_layout.addWidget(self.pick,0, Qt.AlignLeft)
-        self.main_layout.addWidget(self.place, 0, Qt.AlignLeft)
+        pointRow = QVBoxLayout()
+        pointRow.addWidget(self.pick)  
+        pointRow.addWidget(self.place)
+        controlContentRow.addLayout(pointRow)
         
-        #buttons for stacking
+        # divider
+        vDivider = QFrame()
+        vDivider.setFrameShape(QFrame.VLine)
+        vDivider.setFixedWidth(1)   
+        vDivider.setStyleSheet('background-color: #000000;')
+        controlContentRow.addWidget(vDivider)
+        
+        #right colum stack
         self.tasks = StackButtons()
-        stackControls.addWidget(self.tasks)
+        controlContentRow.addWidget(self.tasks, 1)
 
         self.validation_label = QLabel()
         self.main_layout.addWidget(self.validation_label)
@@ -262,7 +289,7 @@ class MainWindow(QMainWindow):
  
         self.pick.changed.connect(self.update_validation)
         self.place.changed.connect(self.update_validation)
- 
+
         self.update_validation()
         self.update_connection()
 
@@ -354,6 +381,17 @@ class MainWindow(QMainWindow):
 def main():
     rclpy.init()
     app = QApplication(sys.argv)
+    app.setStyleSheet('''
+        QGroupBox {
+            font-weight: bold;
+            padding: 25px 0 25px 0;
+            font-size: 20px;
+        }
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            subcontrol-position: top center;
+        }
+    ''')
 
     bridge = StatusBridge()
     node = GuiNode(bridge.status.emit)
