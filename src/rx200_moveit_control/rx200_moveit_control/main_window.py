@@ -283,9 +283,15 @@ class MainWindow(QMainWindow):
 
         statusBar.addPermanentWidget(statusBar_row, 1)         
 
+        # connection refresh timer
         self.conn_timer = QTimer(self)
         self.conn_timer.timeout.connect(self.update_connection)
         self.conn_timer.start(500)
+        
+        # pp point locking timer
+        self.point_lock_timer = QTimer(self)
+        self.point_lock_timer.timeout.connect(lambda: self.set_points_busy(False))
+        self.point_lock_timer.setSingleShot(True)
  
         self.pick.changed.connect(self.update_validation)
         self.place.changed.connect(self.update_validation)
@@ -334,6 +340,16 @@ class MainWindow(QMainWindow):
         for topic, indicator in self.indicators:
           indicator.set_count(self.node.subscriber_count(topic))
           
+    def set_points_busy(self, busy): # block pick/place inputs
+        #disable both at once
+        self.pick.setEnabled(not busy)
+        self.place.setEnabled(not busy)
+        if busy:
+            self.send_button.setEnabled(False)
+            self.point_lock_timer.start(BLOCKINGTIME) 
+        else:
+            self.update_validation()  # re-enable send button if no errors
+          
     def on_gui_status(self, text): # render status msgs
         self.log.appendPlainText(text)
         self.statusBar().showMessage(text, 5000)
@@ -341,6 +357,8 @@ class MainWindow(QMainWindow):
     def on_send(self): # action for send button to send point data
         if self.find_error():  # second sanity check, re-check points,
             return
+        self.set_points_busy(True)
+         
         pick, place = self.pick.point(), self.place.point()
         self.node.send_point_data(pick, place) # name must match the GuiNode method
         msg = (f'Sent pick ({pick[0]:.3f}, {pick[1]:.3f}, {pick[2]:.3f}) -> '
@@ -356,12 +374,15 @@ class MainWindow(QMainWindow):
                 self.on_gui_status('Invalid stack order. Use R(red), Y(yellow), B(blue) ')
                 self.tasks.set_busy(False)
                 return
+        self.set_points_busy(True)  
         self.send_command('stack', order)
 
     def on_unstack(self):
+        self.set_points_busy(True) 
         self.send_command('unstack')
 
     def on_demo(self):
+        self.set_points_busy(True) 
         self.send_command('demo')
         
     def send_command(self, command, order=None):
