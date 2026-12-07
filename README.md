@@ -35,10 +35,10 @@ Once the GUI opens, the user can choose between manual pick and place or automat
 
 Place the three coloured cubes on a flat surface in front of the robot, within its reachable workspace.
 
-- **Demo sequence (RYB):** click this button to stack the cubes in the order red, yellow and blue.
+- **Demo sequence (BYR):** click this button to stack the cubes in the order blue, yellow and red.
 - **Stack blocks:** enter the desired stacking order using R for red, Y for yellow and B for blue, then click **Stack blocks**.
 
-For example, entering `BYR` will stack the blue cube at the bottom, followed by the yellow cube and the red cube at the top.
+For example, entering `YRB` will stack the yellow cube at the bottom, followed by the red cube and the blue cube at the top.
 
 The robot moves to an observation position to detect the cubes before performing the stacking sequence. The detected cube centres can be visualized in RViz.
 
