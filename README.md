@@ -1,33 +1,59 @@
 # rx200_moveit
 
-ROS 2 project for locating coloured cubes with an eye-in-hand camera and stacking them with an Interbotix RX200 and MoveIt.
+ROS2 project for controlling the Interbotix RX200 robot using MoveIt, a GUI and an Intel RealSense D415 camera. The cube localization node processes point cloud data to detect the red, yellow and blue cubes and calculate their positions in the robot's base frame. These positions are sent to the action client, which performs the stacking sequence in the order specified by the user through the GUI.
 
-## Build and launch
+## Build
 
-Source the ROS 2 Humble and Interbotix workspaces, then run:
+From the project workspace folder, source the ROS2 and Interbotix workspaces if needed, then run:
 
 ```bash
 colcon build --symlink-install
 source install/setup.bash
+```
+
+## Run
+
+The launch file starts all the required nodes together with Interbotix, MoveIt, the RealSense camera and RViz.
+
+**Fake hardware:**
+
+```bash
 ros2 launch robot_control robot.launch.py hardware_type:=fake
 ```
 
-The launch starts MoveIt, cube localization, and the action client. Supply an RGB point cloud on `/pc_filter/pointcloud/objects` from the camera and filter or a recording. The cloud must have timestamped TF to `rx200/base_link`. Fake hardware simulates the arm interface, so it still needs a point cloud source.
-
-## Stack cubes
-
-Set the known stack location and measured cube height in metres. Replace the example values with the values for your setup.
+**Actual robot:**
 
 ```bash
-ros2 param set /action_client stack_xyz '[0.30, 0.15, 0.0]'
-ros2 param set /action_client cube_height 0.04
-ros2 topic pub --once /stack_order std_msgs/msg/String "{data: 'red yellow blue'}"
+ros2 launch robot_control robot.launch.py hardware_type:=actual
 ```
 
-The order runs from the bottom of the stack to the top. The action client moves to an observation pose, waits for the current colour, and reports progress on `/robot_status`.
+## Usage
+
+Once the GUI opens, the user can choose between manual pick and place or automatic block stacking. Only one mode can be used at a time.
+
+### Automatic Block Stacking
+
+Place the three coloured cubes on a flat surface in front of the robot, within its reachable workspace.
+
+- **Demo sequence (RYB):** click this button to stack the cubes in the order red, yellow and blue.
+- **Stack blocks:** enter the desired stacking order using R for red, Y for yellow and B for blue, then click **Stack blocks**.
+
+For example, entering `BYR` will stack the blue cube at the bottom, followed by the yellow cube and the red cube at the top.
+
+The robot moves to an observation position to detect the cubes before performing the stacking sequence. The detected cube centres can be visualized in RViz.
+
+### Manual Pick and Place
+
+Enter the X, Y and Z coordinates of the pick and place points in metres, relative to the robot's base frame, then click **Send to robot**.
+
+The GUI displays status updates during execution. A new request can be sent after the sequence has finished without restarting the nodes.
+
+## Limits
+
+The cubes must be placed within the robot's reachable workspace. The accuracy of cube detection depends on lighting conditions and camera calibration.
 
 ## Team Members
 
-- Kayla (Kian) Curran Mahon
+- Kian Anthony Curran Mahon
 - Léna Isabel Estelle Dubois
 - Caelan Pol Chaney Ó Raghaill
