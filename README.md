@@ -28,6 +28,6 @@ The order runs from the bottom of the stack to the top. The action client moves 
 
 ## Team Members
 
-- Kian Anthony Curran Mahon
+- Kayla (Kian) Curran Mahon
 - Léna Isabel Estelle Dubois
 - Caelan Pol Chaney Ó Raghaill

@@ -5,14 +5,17 @@ import threading
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float32MultiArray, String
+from rcl_interfaces.msg import Log
 
-from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt
-from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QSizePolicy)
+from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt, QRegularExpression
+from PyQt5.QtGui import QRegularExpressionValidator
+from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QFrame, QLineEdit, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
-# GUI - Kian Curran Mahon
+# GUI - Kayla (Kian) Curran Mahon
 # kian.curranmahon.2023@mumail.ie
 # 22367856
 
+BLOCKINGTIME =10000 #block inputs for 10 seconds after sending command.
 
 # movement limits (in meteres)
 # REMINDER TO TUNE AND TEST BEFORE USING THIS WITH THE ROBOT !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -26,12 +29,22 @@ MIN_SEPARATION = 0.05 # smallest movement between pick and place.
 # node topics
 # near your other constants
 USER_INPUTS_TOPIC = 'user_inputs'
-ACTION_TOPIC = 'user_inputs'
+STACK_ORDER_TOPIC = 'stack_order'
+ROBOT_STATUS_TOPIC = 'robot_status'
+ACTION_CLIENT_TOPIC = 'action_client'  
+LOG_LEVELS = {Log.DEBUG: 'DEBUG', Log.INFO: 'INFO', Log.WARN: 'WARN', Log.ERROR: 'ERROR', Log.FATAL: 'FATAL'}
 
 CONNECTIONS = {
     'user_inputs': USER_INPUTS_TOPIC,
-    'action_node': ACTION_TOPIC,
+    'stack_order': STACK_ORDER_TOPIC,
+    'robot_status': ROBOT_STATUS_TOPIC,
+    'action_client': ACTION_CLIENT_TOPIC,
 }
+
+# cube colours 
+CUBE_COLOURS = ('red', 'yellow', 'blue')
+COLOUR_LETTERS =  {'r': 'red', 'y': 'yellow', 'b': 'blue'}
+DEMO_STACK_ORDER = ['red', 'yellow', 'blue']
 
 
 class StatusBridge(QObject): # link between ros threads and gui
@@ -43,9 +56,17 @@ class GuiNode(Node):
         self.on_status = on_status
         self.pub = self.create_publisher(Float32MultiArray, USER_INPUTS_TOPIC, 10)
         self.create_subscription(String, 'gui_status', self.status_callback, 10)
+        self.stackPub = self.create_publisher(String, 'stack_order', 10)
+        self.create_subscription(Log, '/rosout', self.rosout_callback, 100)
+
         
     def status_callback(self, msg):
         self.on_status(msg.data)
+    
+    def rosout_callback(self, msg): # output terminal logs into the log bpx, currently only action node
+        if msg.name == ACTION_CLIENT_TOPIC:
+            level = LOG_LEVELS.get(msg.level, str(msg.level))
+            self.on_status(f'[{level}] [{msg.name}]: {msg.msg}')
         
     def send_point_data(self,pick,place):
         msg = Float32MultiArray()
@@ -95,7 +116,7 @@ class PointGroup(QGroupBox): # x,y,z point management
         self.x_row = AxisRow('x', AXIS_MIN, AXIS_MAX)
         self.y_row = AxisRow('y', AXIS_MIN, AXIS_MAX)
         self.z_row = AxisRow('z', Z_MIN, Z_MAX)
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.addWidget(self.x_row)
         layout.addWidget(self.y_row)
         layout.addWidget(self.z_row)
@@ -127,22 +148,122 @@ class RobotConnectionIndicator(QLabel): #robot status indicator and text for sub
         text = f'{n} subscriber(s)' if n > 0 else 'No subscribers'
         self.setText(f'<span style="color:{colour};">&#9679;</span> {self.name}: {text}')
 
+class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
+    stackBlocksClicked = pyqtSignal(list)
+    #unstackBlocksClicked = pyqtSignal()
+    demoStackBlocksClicked = pyqtSignal()
+    
+    def __init__(self):
+        super().__init__('Block Stacking (A2)')
+        layout = QVBoxLayout(self)
+        
+        #unstack blocks
+        #self.unstackButton = QPushButton('Unstack blocks')
+        #layout.addWidget(self.unstackButton)
+        
+        # demo sequence PLACEHOLDER
+        self.demoButton = QPushButton('Demo sequence (RYB)')
+        layout.addWidget(self.demoButton)
+        
+        # stack in given order
+        stack_row=QHBoxLayout()
+        self.order_input = QLineEdit()
+        self.order_input.setPlaceholderText('Enter stack order (e.g. RYB)')
+        self.order_input.setMaxLength(3) # max 3 letters, one per cube<<<<s
+        order_regex = QRegularExpression(r'^(?:([RYB])(?!.*\1)){0,3}$', QRegularExpression.CaseInsensitiveOption)
+        self.order_input.setValidator(QRegularExpressionValidator(order_regex, self))
+        self.stackButton = QPushButton('Stack blocks')
+        stack_row.addWidget(self.order_input,1)
+        stack_row.addWidget(self.stackButton)
+        layout.addLayout(stack_row)
+        
+        #block inputs on button click
+        self.unlockTimer = QTimer(self)
+        self.unlockTimer.setSingleShot(True)
+        self.unlockTimer.timeout.connect(lambda: self.set_busy(False))
+        
+        self.stackButton.clicked.connect(self.on_stack)
+        #self.unstackButton.clicked.connect(self.on_unstack)
+        self.demoButton.clicked.connect(self.on_demo)
+        
+    def on_stack(self):
+        order = [c for c in self.order_input.text() if c.isalpha()] # ignore comas
+        if order:
+            self.lock()
+        self.stackBlocksClicked.emit(order)
+        
+    #def on_unstack(self):
+        #self.lock()
+        #self.unstackBlocksClicked.emit()
+        
+    def on_demo(self):
+        self.lock()
+        self.demoStackBlocksClicked.emit()
+        
+    def lock(self):
+        self.set_busy(True)
+        self.unlockTimer.start(BLOCKINGTIME)  # block inputs for 10 seconds
+        
+    def set_busy(self, busy):
+        #for b in [self.stackButton, self.unstackButton, self.demoButton]:
+        for b in [self.stackButton, self.demoButton]:
+            b.setEnabled(not busy)
+        if not busy:
+            self.unlockTimer.stop()  
+        
+        
 
 class MainWindow(QMainWindow):
     def __init__(self, node):
         super().__init__()
         self.node = node
-        self.setWindowTitle('RX200 Pick and Place - Group 2')
-        self.resize(900, 800)
+        self.setWindowTitle('RX200 EAI Project - Group 2')
+        self.resize(1200, 800)
 
         central = QWidget() # define main layout
         self.setCentralWidget(central)
         self.main_layout = QVBoxLayout(central)
+        
+        # title above content
+        contentTitle =  QLabel('RX200 EAI Project - Group 2')
+        contentTitle.setAlignment(Qt.AlignCenter)
+        contentTitle.setStyleSheet('font-size: 24px; font-weight: bold; padding: 5px 0 5px 0;')
+        self.main_layout.addWidget(contentTitle)
+        # subtitle / instructions
+        contentSubtitle = QLabel('Use either pick/place points OR block stacking. Cannot use both at the same time. Input in one locks the other.')
+        contentSubtitle.setAlignment(Qt.AlignCenter)
+        contentSubtitle.setStyleSheet('font-size: 16px; font-weight: normal; padding: 5px 0 5px 0;')
+        self.main_layout.addWidget(contentSubtitle)
 
+        #divider line
+        divider = QFrame()
+        divider.setFrameShape(QFrame.HLine)
+        divider.setFixedHeight(1)
+        divider.setStyleSheet('background-color: #000000;')
+        self.main_layout.addWidget(divider)
+
+        # controls side by side
+        controlContentRow = QHBoxLayout()
+        self.main_layout.addLayout(controlContentRow)
+        
+        #left column for pick/place points
         self.pick = PointGroup('Pick point')
         self.place = PointGroup('Place point')
-        self.main_layout.addWidget(self.pick,0, Qt.AlignLeft)
-        self.main_layout.addWidget(self.place, 0, Qt.AlignLeft)
+        pointRow = QVBoxLayout()
+        pointRow.addWidget(self.pick)  
+        pointRow.addWidget(self.place)
+        controlContentRow.addLayout(pointRow)
+        
+        # divider
+        vDivider = QFrame()
+        vDivider.setFrameShape(QFrame.VLine)
+        vDivider.setFixedWidth(1)   
+        vDivider.setStyleSheet('background-color: #000000;')
+        controlContentRow.addWidget(vDivider)
+        
+        #right colum stack
+        self.tasks = StackButtons()
+        controlContentRow.addWidget(self.tasks, 1)
 
         self.validation_label = QLabel()
         self.main_layout.addWidget(self.validation_label)
@@ -177,13 +298,19 @@ class MainWindow(QMainWindow):
 
         statusBar.addPermanentWidget(statusBar_row, 1)         
 
+        # connection refresh timer
         self.conn_timer = QTimer(self)
         self.conn_timer.timeout.connect(self.update_connection)
         self.conn_timer.start(500)
+        
+        # pp point locking timer
+        self.point_lock_timer = QTimer(self)
+        self.point_lock_timer.timeout.connect(lambda: self.set_points_busy(False))
+        self.point_lock_timer.setSingleShot(True)
  
         self.pick.changed.connect(self.update_validation)
         self.place.changed.connect(self.update_validation)
- 
+
         self.update_validation()
         self.update_connection()
 
@@ -199,6 +326,14 @@ class MainWindow(QMainWindow):
 
         self.update_validation()
         self.update_connection()
+        
+        self.pick.changed.connect(self.tasks.lock)
+        self.place.changed.connect(self.tasks.lock)
+        
+        # button handlers
+        self.tasks.stackBlocksClicked.connect(self.on_stack)
+        #self.tasks.unstackBlocksClicked.connect(self.on_unstack)
+        self.tasks.demoStackBlocksClicked.connect(self.on_demo)
 
     def find_error(self): # check if there are errors on pick/place points
         pick, place = self.pick.point(), self.place.point()
@@ -223,6 +358,16 @@ class MainWindow(QMainWindow):
         for topic, indicator in self.indicators:
           indicator.set_count(self.node.subscriber_count(topic))
           
+    def set_points_busy(self, busy): # block pick/place inputs
+        #disable both at once
+        self.pick.setEnabled(not busy)
+        self.place.setEnabled(not busy)
+        if busy:
+            self.send_button.setEnabled(False)
+            self.point_lock_timer.start(BLOCKINGTIME) 
+        else:
+            self.update_validation()  # re-enable send button if no errors
+          
     def on_gui_status(self, text): # render status msgs
         self.log.appendPlainText(text)
         self.statusBar().showMessage(text, 5000)
@@ -230,17 +375,62 @@ class MainWindow(QMainWindow):
     def on_send(self): # action for send button to send point data
         if self.find_error():  # second sanity check, re-check points,
             return
+        self.set_points_busy(True)
+         
         pick, place = self.pick.point(), self.place.point()
         self.node.send_point_data(pick, place) # name must match the GuiNode method
         msg = (f'Sent pick ({pick[0]:.3f}, {pick[1]:.3f}, {pick[2]:.3f}) -> '
                f'place ({place[0]:.3f}, {place[1]:.3f}, {place[2]:.3f})')
         print(msg)
         self.statusBar().showMessage(msg, 5000)
+        
+    def on_stack(self, order):
+        if not order:
+            self.on_gui_status('No stack order provided')
+            return
+        if any(c.lower() not in COLOUR_LETTERS for c in order):
+                self.on_gui_status('Invalid stack order. Use R(red), Y(yellow), B(blue) ')
+                self.tasks.set_busy(False)
+                return
+        self.set_points_busy(True)  
+        self.send_command('stack', order)
+
+    def on_unstack(self):
+        self.set_points_busy(True) 
+        self.send_command('unstack')
+
+    def on_demo(self):
+        self.set_points_busy(True) 
+        self.send_command('demo')
+        
+    def send_command(self, command, order=None):
+        msg = String()
+        if command == 'stack':
+            msg.data = ' '.join(COLOUR_LETTERS[c.lower()] for c in order)
+        elif command == 'demo':
+            msg.data = ' '.join(DEMO_STACK_ORDER)
+        elif command == 'unstack':
+            msg.data = 'Unstacking Blocks'
+        else:
+            msg.data = ''
+        self.node.stackPub.publish(msg)
+        self.on_gui_status(f'Command: {command} | Order: {msg.data}')
 
 
 def main():
     rclpy.init()
     app = QApplication(sys.argv)
+    app.setStyleSheet('''
+        QGroupBox {
+            font-weight: bold;
+            padding: 25px 0 25px 0;
+            font-size: 20px;
+        }
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            subcontrol-position: top center;
+        }
+    ''')
 
     bridge = StatusBridge()
     node = GuiNode(bridge.status.emit)
