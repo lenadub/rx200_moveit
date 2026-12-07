@@ -1,19 +1,26 @@
 import math
 import sys
 import threading
+import time
 
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float32MultiArray, String
 from rcl_interfaces.msg import Log
+from sensor_msgs.msg import Image
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt, QRegularExpression
-from PyQt5.QtGui import QRegularExpressionValidator
-from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QFrame, QLineEdit, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+from PyQt5.QtGui import QPixmap, QRegularExpressionValidator, QImage
+from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QFrame, QLineEdit, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-# GUI - Kayla (Kian) Curran Mahon
-# kian.curranmahon.2023@mumail.ie
-# 22367856
+'''
+GUI - Kayla (Kian) Curran Mahon
+kian.curranmahon.2023@mumail.ie
+22367856
+
+EE656 Group 2
+'''
 
 BLOCKINGTIME =10000 #block inputs for 10 seconds after sending command.
 
@@ -33,6 +40,8 @@ STACK_ORDER_TOPIC = 'stack_order'
 ROBOT_STATUS_TOPIC = 'robot_status'
 ACTION_CLIENT_TOPIC = 'action_client'  
 LOG_LEVELS = {Log.DEBUG: 'DEBUG', Log.INFO: 'INFO', Log.WARN: 'WARN', Log.ERROR: 'ERROR', Log.FATAL: 'FATAL'}
+CAMERA_TOPIC = '/camera/camera/color/image_raw'
+CAMERA_MAX_FRAMES = 15 # low for perfomance reasons
 
 CONNECTIONS = {
     'user_inputs': USER_INPUTS_TOPIC,
@@ -44,20 +53,25 @@ CONNECTIONS = {
 # cube colours 
 CUBE_COLOURS = ('red', 'yellow', 'blue')
 COLOUR_LETTERS =  {'r': 'red', 'y': 'yellow', 'b': 'blue'}
-DEMO_STACK_ORDER = ['red', 'yellow', 'blue']
+DEMO_STACK_ORDER = ['bLue', 'yellow', 'red']
 
 
 class StatusBridge(QObject): # link between ros threads and gui
     status = pyqtSignal(str)
+    camera_frame = pyqtSignal(QImage)
     
 class GuiNode(Node):
-    def __init__(self, on_status):
+    def __init__(self, on_status, on_camera_frame):
         super().__init__('rx200_gui')
         self.on_status = on_status
         self.pub = self.create_publisher(Float32MultiArray, USER_INPUTS_TOPIC, 10)
+        self.on_camera_frame = on_camera_frame
+        self.last_frame_time = 0.0
         self.create_subscription(String, 'gui_status', self.status_callback, 10)
         self.stackPub = self.create_publisher(String, 'stack_order', 10)
         self.create_subscription(Log, '/rosout', self.rosout_callback, 100)
+        camera_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(Image, CAMERA_TOPIC, self.image_callback, camera_qos)
 
         
     def status_callback(self, msg):
@@ -76,6 +90,20 @@ class GuiNode(Node):
         
     def subscriber_count(self, topic):
         return self.count_subscribers(topic)
+    
+    def image_callback(self, msg):
+        now = time.monotonic()
+        if now - self.last_frame_time < 1.0 / CAMERA_MAX_FRAMES:
+            return
+        self.last_frame_time = now
+        # possible image formats that can come through the topic
+        formats = {'rgb8': QImage.Format_RGB888, 'bgr8': QImage.Format_RGB888, 'mono8': QImage.Format_Grayscale8, 'rgba8': QImage.Format_RGBA8888}
+        fmt = formats.get(msg.encoding)
+        if fmt is None:
+            return # no image to render
+        image = QImage(bytes(msg.data), msg.width, msg.height, msg.step, fmt)
+        image = image.rgbSwapped() if msg.encoding == 'bgr8' else image.copy() 
+        self.on_camera_frame(image)
         
 class AxisRow(QWidget):  # label and numbered box for one axis, handle updates
     changed = pyqtSignal() # update
@@ -161,15 +189,15 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         #self.unstackButton = QPushButton('Unstack blocks')
         #layout.addWidget(self.unstackButton)
         
-        # demo sequence PLACEHOLDER
-        self.demoButton = QPushButton('Demo sequence (RYB)')
+        # demo sequence 
+        self.demoButton = QPushButton('Demo sequence (BYR)')
         layout.addWidget(self.demoButton)
         
         # stack in given order
         stack_row=QHBoxLayout()
         self.order_input = QLineEdit()
         self.order_input.setPlaceholderText('Enter stack order (e.g. RYB)')
-        self.order_input.setMaxLength(3) # max 3 letters, one per cube<<<<s
+        self.order_input.setMaxLength(3) # max 3 letters, one per cube
         order_regex = QRegularExpression(r'^(?:([RYB])(?!.*\1)){0,3}$', QRegularExpression.CaseInsensitiveOption)
         self.order_input.setValidator(QRegularExpressionValidator(order_regex, self))
         self.stackButton = QPushButton('Stack blocks')
@@ -182,6 +210,7 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         self.unlockTimer.setSingleShot(True)
         self.unlockTimer.timeout.connect(lambda: self.set_busy(False))
         
+        # buttons connected to handlers
         self.stackButton.clicked.connect(self.on_stack)
         #self.unstackButton.clicked.connect(self.on_unstack)
         self.demoButton.clicked.connect(self.on_demo)
@@ -204,7 +233,7 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         self.set_busy(True)
         self.unlockTimer.start(BLOCKINGTIME)  # block inputs for 10 seconds
         
-    def set_busy(self, busy):
+    def set_busy(self, busy): # part of the blocking function, dont allow inputs as it is busy
         #for b in [self.stackButton, self.unstackButton, self.demoButton]:
         for b in [self.stackButton, self.demoButton]:
             b.setEnabled(not busy)
@@ -268,10 +297,21 @@ class MainWindow(QMainWindow):
         self.validation_label = QLabel()
         self.main_layout.addWidget(self.validation_label)
 
-        # render status text
+        # log and camera
+        self.camearLabel = QLabel(' No Camera feed')
+        self.camearLabel.setAlignment(Qt.AlignCenter)
+        self.camearLabel.setMinimumSize(320,240)
+        self.camearLabel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored) # dont change size to fit image
+        camera_group = QGroupBox('Camera')
+        QVBoxLayout(camera_group).addWidget(self.camearLabel)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.main_layout.addWidget(self.log, 1)
+        
+        # pair up camera and log together
+        logCameraRow = QHBoxLayout()
+        logCameraRow.addWidget(self.log, 1)
+        logCameraRow.addWidget(camera_group, 1)
+        self.main_layout.addLayout(logCameraRow, 1)
 
         self.send_button = QPushButton('Send to robot')
         self.send_button.clicked.connect(self.on_send)
@@ -294,8 +334,8 @@ class MainWindow(QMainWindow):
         for label, topic in CONNECTIONS.items():
             indicator = RobotConnectionIndicator(label)
             row.addWidget(indicator)
-            self.indicators.append((topic, indicator))
-
+            self.indicators.append((topic, indicator))   
+            
         statusBar.addPermanentWidget(statusBar_row, 1)         
 
         # connection refresh timer
@@ -303,7 +343,7 @@ class MainWindow(QMainWindow):
         self.conn_timer.timeout.connect(self.update_connection)
         self.conn_timer.start(500)
         
-        # pp point locking timer
+        # pickplace point locking timer
         self.point_lock_timer = QTimer(self)
         self.point_lock_timer.timeout.connect(lambda: self.set_points_busy(False))
         self.point_lock_timer.setSingleShot(True)
@@ -341,7 +381,7 @@ class MainWindow(QMainWindow):
         if error:
             return error
         if math.dist(pick, place) < MIN_SEPARATION:
-            return 'Pick and place points are the same'
+            return 'Pick and place points are the same'   
         return None
 
     def update_validation(self): # text and colour for found errors
@@ -359,7 +399,7 @@ class MainWindow(QMainWindow):
           indicator.set_count(self.node.subscriber_count(topic))
           
     def set_points_busy(self, busy): # block pick/place inputs
-        #disable both at once
+        #disable both at once 
         self.pick.setEnabled(not busy)
         self.place.setEnabled(not busy)
         if busy:
@@ -371,6 +411,10 @@ class MainWindow(QMainWindow):
     def on_gui_status(self, text): # render status msgs
         self.log.appendPlainText(text)
         self.statusBar().showMessage(text, 5000)
+        
+    def on_camera_frame(self, image): # for each camera frame
+        pixmap = QPixmap.fromImage(image).scaled(self.camearLabel.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation) # generate the frame, scale it to fit
+        self.camearLabel.setPixmap(pixmap)
 
     def on_send(self): # action for send button to send point data
         if self.find_error():  # second sanity check, re-check points,
@@ -388,21 +432,23 @@ class MainWindow(QMainWindow):
         if not order:
             self.on_gui_status('No stack order provided')
             return
-        if any(c.lower() not in COLOUR_LETTERS for c in order):
-                self.on_gui_status('Invalid stack order. Use R(red), Y(yellow), B(blue) ')
+        if any(c.lower() not in COLOUR_LETTERS for c in order): # technically not needed anymore, but extra checks are good
+                self.on_gui_status('Invalid stack order. Use R(red), Y(yellow), B(blue) ') # only accept valid inputs
                 self.tasks.set_busy(False)
                 return
         self.set_points_busy(True)  
         self.send_command('stack', order)
 
-    def on_unstack(self):
-        self.set_points_busy(True) 
-        self.send_command('unstack')
+
+    #def on_unstack(self):
+     #   self.set_points_busy(True) 
+      #  self.send_command('unstack')
 
     def on_demo(self):
         self.set_points_busy(True) 
         self.send_command('demo')
         
+    # send the stack command to the action client, in the correct format
     def send_command(self, command, order=None):
         msg = String()
         if command == 'stack':
@@ -414,7 +460,8 @@ class MainWindow(QMainWindow):
         else:
             msg.data = ''
         self.node.stackPub.publish(msg)
-        self.on_gui_status(f'Command: {command} | Order: {msg.data}')
+        self.on_gui_status(f'Command: {command} | Order: {msg.data}') # publish sent command to gui log box.
+
 
 
 def main():
@@ -433,13 +480,14 @@ def main():
     ''')
 
     bridge = StatusBridge()
-    node = GuiNode(bridge.status.emit)
+    node = GuiNode(bridge.status.emit, bridge.camera_frame.emit)
 
     # spin ROS in a background thread so it doesn't block the Qt event loop
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
 
     window = MainWindow(node)
     bridge.status.connect(window.on_gui_status)
+    bridge.camera_frame.connect(window.on_camera_frame)
     window.show()
     code = app.exec_()
 
@@ -450,3 +498,14 @@ def main():
 
 if __name__ == '__main__':
     main()
+    
+
+'''
+resources used (actionclient log in gui log and camera visualisaion):
+https://doc.qt.io/archives/qt-5.15/qimage.html
+https://doc.qt.io/archives/qt-5.15/threads-qobject.html
+https://docs.ros.org/en/humble/Tutorials/Demos/Quality-of-Service.html
+https://looper-robotics.com/blog/ros-2-camera-frames-map-odom-base-link/
+https://docs.ros.org/en/humble/Concepts/Intermediate/About-Quality-of-Service-Settings.html
+https://docs.ros.org/en/humble/Concepts/Intermediate/About-Logging.html
+'''
