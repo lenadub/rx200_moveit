@@ -5,8 +5,10 @@ import threading
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float32MultiArray, String
+from rcl_interfaces.msg import Log
 
-from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt
+from PyQt5.QtCore import QObject, QTimer, pyqtSignal, Qt, QRegularExpression
+from PyQt5.QtGui import QRegularExpressionValidator
 from PyQt5.QtWidgets import (QApplication, QDoubleSpinBox, QFrame, QLineEdit, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 # GUI - Kayla (Kian) Curran Mahon
@@ -29,11 +31,14 @@ MIN_SEPARATION = 0.05 # smallest movement between pick and place.
 USER_INPUTS_TOPIC = 'user_inputs'
 STACK_ORDER_TOPIC = 'stack_order'
 ROBOT_STATUS_TOPIC = 'robot_status'
+ACTION_CLIENT_TOPIC = 'action_client'  
+LOG_LEVELS = {Log.DEBUG: 'DEBUG', Log.INFO: 'INFO', Log.WARN: 'WARN', Log.ERROR: 'ERROR', Log.FATAL: 'FATAL'}
 
 CONNECTIONS = {
     'user_inputs': USER_INPUTS_TOPIC,
     'stack_order': STACK_ORDER_TOPIC,
     'robot_status': ROBOT_STATUS_TOPIC,
+    'action_client': ACTION_CLIENT_TOPIC,
 }
 
 # cube colours 
@@ -52,10 +57,16 @@ class GuiNode(Node):
         self.pub = self.create_publisher(Float32MultiArray, USER_INPUTS_TOPIC, 10)
         self.create_subscription(String, 'gui_status', self.status_callback, 10)
         self.stackPub = self.create_publisher(String, 'stack_order', 10)
+        self.create_subscription(Log, '/rosout', self.rosout_callback, 100)
 
         
     def status_callback(self, msg):
         self.on_status(msg.data)
+    
+    def rosout_callback(self, msg): # output terminal logs into the log bpx, currently only action node
+        if msg.name == ACTION_CLIENT_TOPIC:
+            level = LOG_LEVELS.get(msg.level, str(msg.level))
+            self.on_status(f'[{level}] [{msg.name}]: {msg.msg}')
         
     def send_point_data(self,pick,place):
         msg = Float32MultiArray()
@@ -139,7 +150,7 @@ class RobotConnectionIndicator(QLabel): #robot status indicator and text for sub
 
 class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
     stackBlocksClicked = pyqtSignal(list)
-    unstackBlocksClicked = pyqtSignal()
+    #unstackBlocksClicked = pyqtSignal()
     demoStackBlocksClicked = pyqtSignal()
     
     def __init__(self):
@@ -147,8 +158,8 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         layout = QVBoxLayout(self)
         
         #unstack blocks
-        self.unstackButton = QPushButton('Unstack blocks')
-        layout.addWidget(self.unstackButton)
+        #self.unstackButton = QPushButton('Unstack blocks')
+        #layout.addWidget(self.unstackButton)
         
         # demo sequence PLACEHOLDER
         self.demoButton = QPushButton('Demo sequence (RYB)')
@@ -158,6 +169,9 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         stack_row=QHBoxLayout()
         self.order_input = QLineEdit()
         self.order_input.setPlaceholderText('Enter stack order (e.g. RYB)')
+        self.order_input.setMaxLength(3) # max 3 letters, one per cube<<<<s
+        order_regex = QRegularExpression(r'^(?:([RYB])(?!.*\1)){0,3}$', QRegularExpression.CaseInsensitiveOption)
+        self.order_input.setValidator(QRegularExpressionValidator(order_regex, self))
         self.stackButton = QPushButton('Stack blocks')
         stack_row.addWidget(self.order_input,1)
         stack_row.addWidget(self.stackButton)
@@ -169,7 +183,7 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         self.unlockTimer.timeout.connect(lambda: self.set_busy(False))
         
         self.stackButton.clicked.connect(self.on_stack)
-        self.unstackButton.clicked.connect(self.on_unstack)
+        #self.unstackButton.clicked.connect(self.on_unstack)
         self.demoButton.clicked.connect(self.on_demo)
         
     def on_stack(self):
@@ -178,9 +192,9 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
             self.lock()
         self.stackBlocksClicked.emit(order)
         
-    def on_unstack(self):
-        self.lock()
-        self.unstackBlocksClicked.emit()
+    #def on_unstack(self):
+        #self.lock()
+        #self.unstackBlocksClicked.emit()
         
     def on_demo(self):
         self.lock()
@@ -191,7 +205,8 @@ class StackButtons(QGroupBox): # buttons for stacking/unstacking blocks
         self.unlockTimer.start(BLOCKINGTIME)  # block inputs for 10 seconds
         
     def set_busy(self, busy):
-        for b in [self.stackButton, self.unstackButton, self.demoButton]:
+        #for b in [self.stackButton, self.unstackButton, self.demoButton]:
+        for b in [self.stackButton, self.demoButton]:
             b.setEnabled(not busy)
         if not busy:
             self.unlockTimer.stop()  
@@ -312,9 +327,12 @@ class MainWindow(QMainWindow):
         self.update_validation()
         self.update_connection()
         
+        self.pick.changed.connect(self.tasks.lock)
+        self.place.changed.connect(self.tasks.lock)
+        
         # button handlers
         self.tasks.stackBlocksClicked.connect(self.on_stack)
-        self.tasks.unstackBlocksClicked.connect(self.on_unstack)
+        #self.tasks.unstackBlocksClicked.connect(self.on_unstack)
         self.tasks.demoStackBlocksClicked.connect(self.on_demo)
 
     def find_error(self): # check if there are errors on pick/place points
@@ -388,9 +406,9 @@ class MainWindow(QMainWindow):
     def send_command(self, command, order=None):
         msg = String()
         if command == 'stack':
-            msg.data = ','.join(COLOUR_LETTERS[c.lower()] for c in order)
+            msg.data = ' '.join(COLOUR_LETTERS[c.lower()] for c in order)
         elif command == 'demo':
-            msg.data = ','.join(DEMO_STACK_ORDER)
+            msg.data = ' '.join(DEMO_STACK_ORDER)
         elif command == 'unstack':
             msg.data = 'Unstacking Blocks'
         else:
