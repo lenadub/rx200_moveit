@@ -3,7 +3,6 @@ from rclpy.node import Node
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 import struct
-from collections import deque
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_ros import Buffer, TransformListener, TransformException
 from tf2_geometry_msgs import do_transform_point
@@ -30,9 +29,9 @@ class CubeLocalization:
 
         #Store the last 5 detected centers for each color to smooth the position
         self.center_history = {
-            "red": deque(maxlen=5),
-            "yellow": deque(maxlen=5),
-            "blue": deque(maxlen=5)
+            "red": [],
+            "yellow": [],
+            "blue": []
         }
 
         self.marker_publisher = self.node.create_publisher(MarkerArray, '/cube_localization/markers', 10)
@@ -73,6 +72,9 @@ class CubeLocalization:
             return None
 
         history.append(center)
+
+        if len(history) > 5:
+            history.pop(0)
 
         x = sum (point[0] for point in history) / len(history)
         y = sum (point[1] for point in history) / len(history)
