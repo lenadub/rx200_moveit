@@ -56,8 +56,8 @@ class RX200MoveItActionClient(Node):
         self.moving_to_observation = False
         self.observed_view = None
         self.observation_timer = None
-        self.declare_parameter('stack_xyz', [0.0, 0.0, 0.0])
-        self.declare_parameter('cube_height', 0.0)
+        self.declare_parameter('stack_xyz', [0.30, 0.15, 0.0])
+        self.declare_parameter('cube_height', 0.04)
         self.declare_parameter('grasp_offset', 0.030)
         self.declare_parameter('automatic_pick_pitch', True)
         self.declare_parameter('pick_pitch_degrees', 20.0)
