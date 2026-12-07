@@ -54,6 +54,6 @@ The cubes must be placed within the robot's reachable workspace. The accuracy of
 
 ## Team Members
 
-- Kian Anthony Curran Mahon
+- Kayla (Kian) Curran Mahon
 - Léna Isabel Estelle Dubois
 - Caelan Pol Chaney Ó Raghaill
